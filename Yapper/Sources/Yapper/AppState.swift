@@ -36,6 +36,7 @@ final class AppState: ObservableObject {
             Task { @MainActor in self?.stop() }
         }
 
+        TextSelection.startWatching()
         ensureAccessibility()
     }
 

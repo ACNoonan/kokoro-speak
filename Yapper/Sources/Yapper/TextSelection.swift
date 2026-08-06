@@ -1,9 +1,36 @@
 import AppKit
 import ApplicationServices
 
+@MainActor
 enum TextSelection {
+    // Terminals with copy-on-select (Ghostty) put a finished selection on the
+    // pasteboard immediately, but TUI apps that redraw constantly (Claude
+    // Code) clear the visible selection before our Cmd+C lands. Track when
+    // the pasteboard last changed so grab() can fall back to it.
+    private static var lastChangeCount = NSPasteboard.general.changeCount
+    private static var lastChangeDate: Date?
+    private static var watcher: Timer?
+    private static let recentWindow: TimeInterval = 20
+
+    static func startWatching() {
+        guard watcher == nil else { return }
+        watcher = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
+            Task { @MainActor in notePasteboardChanges() }
+        }
+    }
+
+    private static func notePasteboardChanges() {
+        let count = NSPasteboard.general.changeCount
+        if count != lastChangeCount {
+            lastChangeCount = count
+            lastChangeDate = Date()
+        }
+    }
+
     /// Try the accessibility API first; fall back to copying via Cmd+C if no
     /// selection is exposed (web views and Electron apps frequently don't).
+    /// As a last resort, use the pasteboard if it changed recently — that
+    /// catches copy-on-select terminals where the selection is already gone.
     static func grab() -> String? {
         let trusted = AXIsProcessTrusted()
         let frontApp = NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"
@@ -13,9 +40,19 @@ enum TextSelection {
             return text
         }
         fputs("Yapper: AX returned nothing — trying Cmd+C\n", stderr)
-        let text = clipboardSelectedText()
-        fputs("Yapper: clipboard path returned \(text?.count ?? 0) chars\n", stderr)
-        return text
+        if let text = clipboardSelectedText(), !text.isEmpty {
+            fputs("Yapper: clipboard path returned \(text.count) chars\n", stderr)
+            return text
+        }
+        notePasteboardChanges()
+        if let changed = lastChangeDate, Date().timeIntervalSince(changed) < recentWindow,
+           let text = NSPasteboard.general.string(forType: .string),
+           !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            fputs("Yapper: using pasteboard changed \(Int(Date().timeIntervalSince(changed)))s ago (\(text.count) chars)\n", stderr)
+            return text
+        }
+        fputs("Yapper: no selection and no recent pasteboard change\n", stderr)
+        return nil
     }
 
     private static func axSelectedText() -> String? {
