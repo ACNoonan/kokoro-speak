@@ -61,6 +61,9 @@ launchctl kickstart -k "gui/$(id -u)/com.example.yapper"
 launchctl bootout  "gui/$(id -u)" ~/Library/LaunchAgents/com.example.yapper.plist
 launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.example.yapper.plist
 
+# After changing dependencies (the agent runs .venv/bin/python, not uv run)
+uv sync && launchctl kickstart -k "gui/$(id -u)/com.example.yapper"
+
 # Logs
 tail -f ~/Library/Logs/yapper/server.out.log ~/Library/Logs/yapper/server.err.log
 ```

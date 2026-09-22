@@ -10,6 +10,14 @@
     launchctl kickstart -k "gui/$(id -u)/com.example.yapper"
 
   Logs: ~/Library/Logs/yapper/
+
+  The agent runs the venv's python directly rather than `uv run`: a
+  long-lived `uv run` holds uv's cache lock and blocks `uv cache prune`.
+  Run `uv sync` yourself after changing dependencies, then restart.
+
+  HF_HUB_OFFLINE=1 loads the Kokoro model from the local Hugging Face cache,
+  so startup needs no network or token. Run the server once by hand first
+  (README step 3) to download it.
 -->
 <plist version="1.0">
 <dict>
@@ -18,11 +26,7 @@
 
     <key>ProgramArguments</key>
     <array>
-        <string>__REPLACE__/.local/bin/uv</string>
-        <string>run</string>
-        <string>--directory</string>
-        <string>__REPLACE__/Documents/yapper</string>
-        <string>python</string>
+        <string>__REPLACE__/Documents/yapper/.venv/bin/python</string>
         <string>server.py</string>
     </array>
 
@@ -35,6 +39,8 @@
         <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
         <key>YAPPER_PORT</key>
         <string>8765</string>
+        <key>HF_HUB_OFFLINE</key>
+        <string>1</string>
     </dict>
 
     <key>RunAtLoad</key>
