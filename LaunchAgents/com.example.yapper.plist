@@ -18,6 +18,13 @@
   HF_HUB_OFFLINE=1 loads the Kokoro model from the local Hugging Face cache,
   so startup needs no network or token. Run the server once by hand first
   (README step 3) to download it.
+
+  The server starts on demand. launchd holds port 8765 (the `Sockets` entry)
+  and starts the server on the first connection. With YAPPER_IDLE_EXIT_S set,
+  the server exits after that many idle seconds and frees the model (about
+  1 GB). The first request after an idle exit waits for the model to load
+  (about 11 s on an M-series Mac). To keep it always up instead, delete
+  YAPPER_IDLE_EXIT_S and the `Sockets` entry and set RunAtLoad to true.
 -->
 <plist version="1.0">
 <dict>
@@ -41,17 +48,24 @@
         <string>8765</string>
         <key>HF_HUB_OFFLINE</key>
         <string>1</string>
+        <key>YAPPER_IDLE_EXIT_S</key>
+        <string>1800</string>
     </dict>
 
     <key>RunAtLoad</key>
-    <true/>
+    <false/>
 
-    <key>KeepAlive</key>
+    <key>Sockets</key>
     <dict>
-        <key>SuccessfulExit</key>
-        <false/>
-        <key>Crashed</key>
-        <true/>
+        <key>Listeners</key>
+        <dict>
+            <key>SockNodeName</key>
+            <string>127.0.0.1</string>
+            <key>SockServiceName</key>
+            <string>8765</string>
+            <key>SockFamily</key>
+            <string>IPv4</string>
+        </dict>
     </dict>
 
     <key>ThrottleInterval</key>

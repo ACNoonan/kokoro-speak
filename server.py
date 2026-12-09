@@ -11,11 +11,14 @@ Both share an LRU cache keyed on (text, voice, speed, lang).
 
 from __future__ import annotations
 
+import ctypes
 import io
 import logging
 import os
 import re
+import socket
 import struct
+import time
 from collections import OrderedDict
 from contextlib import asynccontextmanager
 from hashlib import sha256
@@ -143,6 +146,67 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Yapper TTS", lifespan=lifespan)
 
 
+# --- Idle exit -------------------------------------------------------------
+# The loaded model holds about 1 GB. With YAPPER_IDLE_EXIT_S set, the server
+# exits once no request has been in flight for that many seconds. Under launchd
+# socket activation (a `Sockets` entry named "Listeners" in the plist) launchd
+# keeps the port open and starts the server again on the next connection.
+# Unset or 0 keeps the old behaviour: stay up forever.
+IDLE_EXIT_S = float(os.environ.get("YAPPER_IDLE_EXIT_S", "0") or 0)
+_activity_lock = Lock()
+_in_flight = 0
+_last_activity = 0.0  # monotonic; set when serving starts and on every request edge
+
+
+def _touch(delta: int = 0) -> None:
+    global _in_flight, _last_activity
+    with _activity_lock:
+        _in_flight += delta
+        _last_activity = time.monotonic()
+
+
+def idle_for() -> float:
+    """Seconds since the last request edge; 0 while any request is in flight."""
+    with _activity_lock:
+        return 0.0 if _in_flight > 0 else time.monotonic() - _last_activity
+
+
+class ActivityMiddleware:
+    """Counts requests in flight. A streamed reply counts until its last byte."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.inner(scope, receive, send)
+        _touch(+1)
+        try:
+            await self.inner(scope, receive, send)
+        finally:
+            _touch(-1)
+
+
+app.add_middleware(ActivityMiddleware)
+
+
+def launchd_socket(name: str = "Listeners") -> "socket.socket | None":
+    """The listening socket launchd holds for this job, or None when not started by launchd."""
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        fds = ctypes.POINTER(ctypes.c_int)()
+        count = ctypes.c_size_t()
+        if libc.launch_activate_socket(name.encode(), ctypes.byref(fds), ctypes.byref(count)) != 0:
+            return None
+        if count.value < 1:
+            return None
+        fd = fds[0]
+        libc.free(fds)
+        return socket.socket(fileno=fd)
+    except (OSError, AttributeError):
+        return None
+
+
 class SpeakRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=20_000)
     voice: str = DEFAULT_VOICE
@@ -194,12 +258,36 @@ def speak_stream(req: SpeakRequest):
 
 
 if __name__ == "__main__":
+    import asyncio
+
     import uvicorn
 
-    uvicorn.run(
-        "server:app",
+    config = uvicorn.Config(
+        app,
         host="127.0.0.1",
         port=int(os.environ.get("YAPPER_PORT", "8765")),
         log_level="info",
-        reload=False,
     )
+    server = uvicorn.Server(config)
+    held = launchd_socket()
+    if held is not None:
+        log.info("serving on the socket launchd holds")
+
+    async def idle_watch() -> None:
+        while not server.started:  # loading the model is not idleness
+            await asyncio.sleep(0.5)
+        _touch()
+        while not server.should_exit:
+            await asyncio.sleep(min(30.0, max(1.0, IDLE_EXIT_S / 4)))
+            if idle_for() >= IDLE_EXIT_S:
+                log.info("idle for %.0fs — exiting to free the model", idle_for())
+                server.should_exit = True
+
+    async def main() -> None:
+        _touch()
+        watcher = asyncio.create_task(idle_watch()) if IDLE_EXIT_S > 0 else None
+        await server.serve(sockets=[held] if held is not None else None)
+        if watcher:
+            watcher.cancel()
+
+    asyncio.run(main())

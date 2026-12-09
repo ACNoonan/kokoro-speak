@@ -42,7 +42,8 @@ uv run python server.py    # then: curl http://127.0.0.1:8765/health
 # 4. Build the menubar app
 cd Yapper && ./build.sh && open Yapper.app
 
-# 5. Run server at login via launchd
+# 5. Run the server on demand via launchd: it starts on the first request and
+#    exits after 30 idle minutes (YAPPER_IDLE_EXIT_S in the plist) to free the model
 cp LaunchAgents/com.example.yapper.plist ~/Library/LaunchAgents/
 # Edit the plist: replace every __REPLACE__ with your $HOME (e.g. /Users/you)
 launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.example.yapper.plist
